@@ -1,0 +1,19 @@
+[Unit]
+Description=Personalized Telegram News Bot
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=ubuntu
+WorkingDirectory=/opt/newsbot
+EnvironmentFile=/opt/newsbot/.env
+ExecStart=/opt/newsbot/.venv/bin/python -m newsbot.main
+Restart=always
+RestartSec=10
+MemoryMax=256M
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target
