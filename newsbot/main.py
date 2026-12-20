@@ -19,10 +19,13 @@ from newsbot.config import (
     DISTRIBUTE_INTERVAL_MINUTES,
     MAINTENANCE_HOUR,
     MAINTENANCE_MINUTE,
+    SUPABASE_SERVICE_ROLE_KEY,
+    SUPABASE_URL,
     setup_logging,
 )
 from newsbot.db import Database
 from newsbot.distributor import RateLimiter, distribute_digests
+from newsbot.supabase_db import SupabaseDatabase, create_database
 from newsbot.handlers import (
     cmd_categories,
     cmd_countries,
@@ -108,7 +111,11 @@ def build_application(token: str = BOT_TOKEN, db_path: str = DB_PATH) -> Applica
         .post_shutdown(post_shutdown)
         .build()
     )
-    application.bot_data["db"] = Database(db_path)
+    application.bot_data["db"] = create_database(
+        db_path=db_path,
+        supabase_url=SUPABASE_URL,
+        supabase_key=SUPABASE_SERVICE_ROLE_KEY,
+    )
     application.bot_data["rate_limiter"] = RateLimiter()
 
     application.add_handler(CommandHandler("start", cmd_start))

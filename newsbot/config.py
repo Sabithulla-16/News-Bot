@@ -17,6 +17,13 @@ DB_PATH: str = os.getenv("DB_PATH", "data/newsbot.db").strip()
 LOG_FILE: str = os.getenv("LOG_FILE", "logs/newsbot.log").strip()
 LOG_LEVEL: str = os.getenv("LOG_LEVEL", "INFO").strip().upper()
 
+# Optional Supabase (PostgREST) configuration — falls back to local SQLite if unset
+SUPABASE_URL: str = os.getenv("SUPABASE_URL", "").strip().rstrip("/")
+SUPABASE_SERVICE_ROLE_KEY: str = (
+    os.getenv("SUPABASE_SERVICE_ROLE_KEY", "").strip()
+    or os.getenv("SUPABASE_KEY", "").strip()
+)
+
 # Retention & defaults
 RETENTION_DAYS: int = 7
 DEFAULT_TIMEZONE: str = "Asia/Kolkata"

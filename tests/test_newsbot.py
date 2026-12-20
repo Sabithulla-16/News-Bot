@@ -14,6 +14,7 @@ from newsbot.db import Database
 from newsbot.distributor import format_digest_html, is_delivery_due
 from newsbot.feeds import build_rss_url, build_unique_pairs, expand_countries
 from newsbot.maintenance import run_maintenance
+from newsbot.supabase_db import SupabaseDatabase, create_database
 
 
 @pytest_asyncio.fixture
@@ -331,3 +332,15 @@ async def test_seven_day_cleanup_and_cascade(db: Database) -> None:
     cur = await db.conn.execute("SELECT article_id FROM delivery_history")
     remaining_history = [r[0] for r in await cur.fetchall()]
     assert remaining_history == [fresh_id]
+
+
+def test_create_database_fallback() -> None:
+    local_db = create_database("data/test.db", supabase_url="", supabase_key="")
+    assert isinstance(local_db, Database)
+
+    supa_db = create_database(
+        "data/test.db",
+        supabase_url="https://example.supabase.co",
+        supabase_key="service-role-key",
+    )
+    assert isinstance(supa_db, SupabaseDatabase)
