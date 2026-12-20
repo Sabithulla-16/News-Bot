@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
+import os
 
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
@@ -43,12 +45,62 @@ from newsbot.maintenance import run_maintenance
 logger = logging.getLogger(__name__)
 
 
+async def _handle_health_request(
+    reader: asyncio.StreamReader,
+    writer: asyncio.StreamWriter,
+) -> None:
+    """Minimal HTTP/1.1 responder for Render port binding and /healthz pings."""
+    try:
+        request_line = await asyncio.wait_for(reader.readline(), timeout=5.0)
+        # Drain remaining headers quietly
+        while True:
+            line = await asyncio.wait_for(reader.readline(), timeout=5.0)
+            if not line or line in (b"\r\n", b"\n"):
+                break
+
+        path = b"/"
+        parts = request_line.split()
+        if len(parts) >= 2:
+            path = parts[1].split(b"?", 1)[0]
+
+        if path in (b"/", b"/healthz", b"/health"):
+            body = b"ok\n"
+            status = b"200 OK"
+        else:
+            body = b"not found\n"
+            status = b"404 Not Found"
+
+        response = (
+            b"HTTP/1.1 " + status + b"\r\n"
+            b"Content-Type: text/plain; charset=utf-8\r\n"
+            b"Content-Length: " + str(len(body)).encode("ascii") + b"\r\n"
+            b"Connection: close\r\n\r\n" + body
+        )
+        writer.write(response)
+        await writer.drain()
+    except (asyncio.TimeoutError, ConnectionError):
+        pass
+    finally:
+        writer.close()
+        try:
+            await writer.wait_closed()
+        except ConnectionError:
+            pass
+
+
 async def post_init(application: Application) -> None:
-    """Connect the database and start the in-process APScheduler."""
-    db: Database = application.bot_data["db"]
+    """Connect the database, start APScheduler, and bind optional health endpoint."""
+    db: Database | SupabaseDatabase = application.bot_data["db"]
     rate_limiter: RateLimiter = application.bot_data["rate_limiter"]
 
     await db.connect()
+
+    port_raw = os.getenv("PORT", "").strip()
+    if port_raw:
+        port = int(port_raw)
+        health_server = await asyncio.start_server(_handle_health_request, "0.0.0.0", port)
+        application.bot_data["health_server"] = health_server
+        logger.info("Health endpoint listening on 0.0.0.0:%d (/healthz)", port)
 
     scheduler = AsyncIOScheduler(timezone=DEFAULT_TIMEZONE)
     scheduler.add_job(
@@ -88,13 +140,19 @@ async def post_init(application: Application) -> None:
 
 
 async def post_shutdown(application: Application) -> None:
-    """Stop scheduler and close database connection cleanly."""
+    """Stop scheduler, health server, and close database connection cleanly."""
     scheduler: AsyncIOScheduler | None = application.bot_data.get("scheduler")
     if scheduler is not None and scheduler.running:
         scheduler.shutdown(wait=False)
         logger.info("Scheduler stopped")
 
-    db: Database | None = application.bot_data.get("db")
+    health_server: asyncio.AbstractServer | None = application.bot_data.get("health_server")
+    if health_server is not None:
+        health_server.close()
+        await health_server.wait_closed()
+        logger.info("Health endpoint stopped")
+
+    db: Database | SupabaseDatabase | None = application.bot_data.get("db")
     if db is not None:
         await db.close()
 
