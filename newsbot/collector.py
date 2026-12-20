@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import html
 import logging
 import random
@@ -46,6 +47,22 @@ _HTML_TAG_RE = re.compile(r"<[^>]+>")
 _WHITESPACE_RE = re.compile(r"\s+")
 _TRAILING_PUB_RE = re.compile(r"\s+-\s+([^-]{2,40})$")
 _NON_ALNUM_RE = re.compile(r"[^\w]+", re.UNICODE)
+_MAX_UNIQUE_KEY_BYTES = 200
+
+
+def strip_nul(value: str) -> str:
+    """Remove NUL bytes that PostgreSQL TEXT columns reject."""
+    return value.replace("\x00", "") if value else ""
+
+
+def safe_unique_key(value: str, max_bytes: int = _MAX_UNIQUE_KEY_BYTES) -> str:
+    """Keep short keys readable; SHA-256 hash long values to stay well under Postgres btree limits."""
+    cleaned = strip_nul((value or "").strip())
+    if not cleaned:
+        return ""
+    if len(cleaned.encode("utf-8")) <= max_bytes:
+        return cleaned
+    return "sha256:" + hashlib.sha256(cleaned.encode("utf-8")).hexdigest()
 
 _logged_conditional_headers: bool = False
 
@@ -125,8 +142,10 @@ def parse_entry_published_at(entry: Any) -> datetime | None:
 
 def _extract_article(entry: Any) -> dict[str, Any] | None:
     """Extract, clean, and normalize fields from a single feedparser entry."""
-    raw_title = _WHITESPACE_RE.sub(" ", html.unescape(getattr(entry, "title", "") or "")).strip()
-    link = (getattr(entry, "link", "") or "").strip()
+    raw_title = strip_nul(
+        _WHITESPACE_RE.sub(" ", html.unescape(getattr(entry, "title", "") or "")).strip()
+    )
+    link = strip_nul((getattr(entry, "link", "") or "").strip())
     if not raw_title or not link:
         return None
 
@@ -135,20 +154,26 @@ def _extract_article(entry: Any) -> dict[str, Any] | None:
         return None
 
     source = getattr(entry, "source", None)
-    raw_publisher = str(getattr(source, "title", "") or "").strip() if source is not None else ""
-    publisher_url = str(getattr(source, "href", "") or "").strip() if source is not None else ""
+    raw_publisher = strip_nul(
+        str(getattr(source, "title", "") or "").strip() if source is not None else ""
+    )
+    publisher_url = strip_nul(
+        str(getattr(source, "href", "") or "").strip() if source is not None else ""
+    )
 
     title, publisher_name = strip_publisher_suffix(raw_title, raw_publisher)
     title_key = compute_title_key(title, publisher_name)
 
-    guid = (getattr(entry, "id", None) or getattr(entry, "guid", None) or normalized).strip()
-    description = clean_description(
-        getattr(entry, "summary", "") or getattr(entry, "description", "") or ""
+    raw_guid = strip_nul((getattr(entry, "id", None) or getattr(entry, "guid", None) or normalized).strip())
+    guid = safe_unique_key(raw_guid)
+    normalized_key = safe_unique_key(normalized)
+    description = strip_nul(
+        clean_description(getattr(entry, "summary", "") or getattr(entry, "description", "") or "")
     )
     published_dt = parse_entry_published_at(entry)
     return {
         "article_guid": guid,
-        "normalized_url": normalized,
+        "normalized_url": normalized_key,
         "title": title,
         "title_key": title_key,
         "article_url": link,

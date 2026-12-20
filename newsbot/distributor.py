@@ -290,30 +290,79 @@ def format_digest_html(
     return _render_digest_blocks(subset[:1], heading, include_descriptions=False)
 
 
+def _trunc_plain(text: str, max_chars: int | None) -> str:
+    if max_chars is None or len(text) <= max_chars:
+        return text
+    return text[: max_chars - 1].rstrip() + "…"
+
+
+def _format_compact_single(
+    articles: list[dict[str, Any]],
+    heading: str,
+    *,
+    tight: bool = False,
+    title_max: int | None = None,
+) -> str:
+    header = f"<b>{html.escape(heading)}</b>\n" + ("" if tight else "\n")
+    blocks: list[str] = []
+    for idx, item in enumerate(articles, start=1):
+        raw_title = _trunc_plain((item.get("title") or "Untitled").strip(), title_max)
+        title = html.escape(raw_title)
+        publisher = html.escape((item.get("publisher_name") or "").strip())
+        url = html.escape((item.get("article_url") or "").strip(), quote=True)
+
+        if tight:
+            meta = f" — <i>{publisher}</i>" if publisher else ""
+            link = f' · <a href="{url}">Read</a>' if url else ""
+            blocks.append(f"{idx}. <b>{title}</b>{meta}{link}")
+        else:
+            cat = item.get("assigned_category") or item.get("matched_category") or ""
+            cat_label = html.escape(keyword_display(cat)) if cat else ""
+            meta_parts = [p for p in (publisher, cat_label) if p]
+            meta = f"\n<i>{' · '.join(meta_parts)}</i>" if meta_parts else ""
+            link = f'\n<a href="{url}">Open article</a>' if url else ""
+            blocks.append(f"{idx}. <b>{title}</b>{meta}{link}")
+
+    sep = "\n" if tight else "\n\n"
+    return header + sep.join(blocks)
+
+
 def format_compact_pages(
     articles: list[dict[str, Any]],
     heading: str = "Latest News",
     max_len: int = MAX_MESSAGE_LENGTH,
 ) -> list[str]:
-    """Format articles compactly (numbered, no descriptions), splitting at item boundaries."""
+    """Format articles compactly, fitting all items in one message whenever possible.
+
+    Tries standard compact -> tight single-line -> shorter titles before splitting
+    at item boundaries as a last resort.
+    """
     if not articles:
         return []
 
+    # 1. Try fitting all items in ONE message (standard, then tighter)
+    candidates = [
+        _format_compact_single(articles, heading, tight=False, title_max=None),
+        _format_compact_single(articles, heading, tight=True, title_max=None),
+        _format_compact_single(articles, heading, tight=True, title_max=90),
+        _format_compact_single(articles, heading, tight=True, title_max=60),
+    ]
+    for candidate in candidates:
+        if len(candidate) <= max_len:
+            return [candidate]
+
+    # 2. Fallback: split at item boundaries using tight single-line blocks
     pages: list[str] = []
-    header = f"<b>{html.escape(heading)}</b>\n\n"
+    header = f"<b>{html.escape(heading)}</b>\n"
     current = header
 
     for idx, item in enumerate(articles, start=1):
-        title = html.escape((item.get("title") or "Untitled").strip())
+        title = html.escape(_trunc_plain((item.get("title") or "Untitled").strip(), 90))
         publisher = html.escape((item.get("publisher_name") or "").strip())
         url = html.escape((item.get("article_url") or "").strip(), quote=True)
-        cat = item.get("assigned_category") or item.get("matched_category") or ""
-        cat_label = html.escape(keyword_display(cat)) if cat else ""
-
-        meta_parts = [p for p in (publisher, cat_label) if p]
-        meta = f"\n<i>{' · '.join(meta_parts)}</i>" if meta_parts else ""
-        link = f'\n<a href="{url}">Open article</a>' if url else ""
-        block = f"{idx}. <b>{title}</b>{meta}{link}\n\n"
+        meta = f" — <i>{publisher}</i>" if publisher else ""
+        link = f' · <a href="{url}">Read</a>' if url else ""
+        block = f"{idx}. <b>{title}</b>{meta}{link}\n"
 
         if len(current) + len(block) > max_len and current != header:
             pages.append(current.rstrip())

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import logging
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -20,6 +21,19 @@ from newsbot.feeds import expand_countries, is_keyword_topic, keyword_topic, mak
 from newsbot.pg_db import PostgresDatabase
 
 logger = logging.getLogger(__name__)
+
+
+def _safe_key(value: str, max_bytes: int = 200) -> str:
+    cleaned = (value or "").replace("\x00", "").strip()
+    if not cleaned:
+        return ""
+    if len(cleaned.encode("utf-8")) <= max_bytes:
+        return cleaned
+    return "sha256:" + hashlib.sha256(cleaned.encode("utf-8")).hexdigest()
+
+
+def _strip_nul(value: str) -> str:
+    return (value or "").replace("\x00", "")
 
 
 class SupabaseDatabase:
@@ -350,23 +364,51 @@ class SupabaseDatabase:
         new = 0
         for art in feed_articles:
             seen += 1
-            _, is_new = await self.save_article_with_tag(
-                article_guid=art["article_guid"],
-                normalized_url=art["normalized_url"],
-                title=art["title"],
-                title_key=art.get("title_key", ""),
-                article_url=art["article_url"],
-                description=art.get("description", ""),
-                publisher_name=art.get("publisher_name", ""),
-                publisher_url=art.get("publisher_url", ""),
-                published_at=art.get("published_at"),
-                category=category,
-                country=country,
-                language=language,
-            )
-            if is_new:
-                new += 1
+            try:
+                _, is_new = await self.save_article_with_tag(
+                    article_guid=art["article_guid"],
+                    normalized_url=art["normalized_url"],
+                    title=art["title"],
+                    title_key=art.get("title_key", ""),
+                    article_url=art["article_url"],
+                    description=art.get("description", ""),
+                    publisher_name=art.get("publisher_name", ""),
+                    publisher_url=art.get("publisher_url", ""),
+                    published_at=art.get("published_at"),
+                    category=category,
+                    country=country,
+                    language=language,
+                )
+                if is_new:
+                    new += 1
+            except httpx.HTTPStatusError as exc:
+                logger.warning(
+                    "Supabase: skipping bad article in (%s, %s) status=%d body=%s",
+                    category,
+                    country,
+                    exc.response.status_code,
+                    exc.response.text[:300],
+                )
+            except Exception as exc:
+                logger.warning(
+                    "Supabase: skipping article in (%s, %s): %s",
+                    category,
+                    country,
+                    exc,
+                )
         return {"seen": seen, "new": new}
+
+    async def _find_article_id(self, guid: str, norm_url: str) -> int | None:
+        for col, val in (("article_guid", guid), ("normalized_url", norm_url)):
+            r = await self.client.get(
+                "/articles",
+                params={col: f"eq.{val}", "select": "id", "limit": "1"},
+            )
+            r.raise_for_status()
+            rows = r.json()
+            if rows:
+                return int(rows[0]["id"])
+        return None
 
     async def save_article_with_tag(
         self,
@@ -384,30 +426,23 @@ class SupabaseDatabase:
         language: str,
         title_key: str = "",
     ) -> tuple[int, bool]:
-        lookup = await self.client.get(
-            "/articles",
-            params={
-                "or": f"(article_guid.eq.{article_guid},normalized_url.eq.{normalized_url})",
-                "select": "id",
-                "limit": "1",
-            },
-        )
-        lookup.raise_for_status()
-        rows = lookup.json()
+        safe_guid = _safe_key(article_guid)
+        safe_norm = _safe_key(normalized_url)
+        existing_id = await self._find_article_id(safe_guid, safe_norm)
         is_new = False
 
-        if rows:
-            article_id = int(rows[0]["id"])
+        if existing_id is not None:
+            article_id = existing_id
         else:
             payload: dict[str, Any] = {
-                "article_guid": article_guid,
-                "normalized_url": normalized_url,
-                "title": title,
-                "title_key": title_key,
-                "article_url": article_url,
-                "description": description,
-                "publisher_name": publisher_name,
-                "publisher_url": publisher_url,
+                "article_guid": safe_guid,
+                "normalized_url": safe_norm,
+                "title": _strip_nul(title),
+                "title_key": _strip_nul(title_key),
+                "article_url": _strip_nul(article_url),
+                "description": _strip_nul(description),
+                "publisher_name": _strip_nul(publisher_name),
+                "publisher_url": _strip_nul(publisher_url),
                 "published_at": published_at,
                 "fetched_at": utc_now_iso(),
             }
@@ -418,16 +453,10 @@ class SupabaseDatabase:
                 json=payload,
             )
             if resp.status_code == 409:
-                retry = await self.client.get(
-                    "/articles",
-                    params={
-                        "or": f"(article_guid.eq.{article_guid},normalized_url.eq.{normalized_url})",
-                        "select": "id",
-                        "limit": "1",
-                    },
-                )
-                retry.raise_for_status()
-                article_id = int(retry.json()[0]["id"])
+                retry_id = await self._find_article_id(safe_guid, safe_norm)
+                if retry_id is None:
+                    resp.raise_for_status()
+                article_id = int(retry_id)
             else:
                 resp.raise_for_status()
                 article_id = int(resp.json()[0]["id"])

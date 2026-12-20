@@ -21,6 +21,8 @@ from newsbot.collector import (
     compute_title_key,
     fetch_pairs,
     normalize_url,
+    safe_unique_key,
+    strip_nul,
     strip_publisher_suffix,
 )
 from newsbot.config import FIRST_FETCH_CAP, LATEST_MAX_PAGES, RETENTION_DAYS, WORLDWIDE_EXPANSION
@@ -250,6 +252,36 @@ def test_truncation_never_breaks_html_and_splits_pages() -> None:
 
     plain = strip_html_keep_urls('<b>Hello</b> <a href="https://a.example">Open</a>')
     assert "Hello" in plain and "https://a.example" in plain and "<" not in plain
+
+
+def test_safe_unique_key_and_strip_nul() -> None:
+    short = "https://example.com/short"
+    assert safe_unique_key(short) == short
+
+    long_guid = "https://news.google.com/rss/articles/" + ("A" * 3000)
+    hashed = safe_unique_key(long_guid)
+    assert hashed.startswith("sha256:")
+    assert len(hashed) == 71  # Well under Postgres 2704-byte btree limit
+    assert hashed == safe_unique_key(long_guid)  # Deterministic
+
+    assert strip_nul("hello\x00world") == "helloworld"
+
+
+def test_latest_ten_items_fit_single_message() -> None:
+    # Realistic Google News URLs (~350 chars each)
+    articles = [
+        {
+            "matched_category": "Artificial Intelligence",
+            "title": f"Major AI breakthrough announced by research lab number {i}",
+            "article_url": "https://news.google.com/rss/articles/" + ("x" * 240) + f"{i}",
+            "publisher_name": "TechCrunch",
+        }
+        for i in range(10)
+    ]
+    pages = format_compact_pages(articles, heading="Latest News (Page 1)")
+    assert len(pages) == 1
+    assert len(pages[0]) <= 4096
+    assert pages[0].count("<a ") == 10
 
 
 def test_timezone_validator() -> None:

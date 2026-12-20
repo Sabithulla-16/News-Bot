@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import re
@@ -137,6 +138,19 @@ ALTER TABLE delivery_history ENABLE ROW LEVEL SECURITY;
 ALTER TABLE feed_state ENABLE ROW LEVEL SECURITY;
 ALTER TABLE app_state ENABLE ROW LEVEL SECURITY;
 """
+
+
+def _safe_key(value: str, max_bytes: int = 200) -> str:
+    cleaned = (value or "").replace("\x00", "").strip()
+    if not cleaned:
+        return ""
+    if len(cleaned.encode("utf-8")) <= max_bytes:
+        return cleaned
+    return "sha256:" + hashlib.sha256(cleaned.encode("utf-8")).hexdigest()
+
+
+def _strip_nul(value: str) -> str:
+    return (value or "").replace("\x00", "")
 
 
 def _parse_ts(value: str | datetime | None) -> datetime | None:
@@ -508,14 +522,16 @@ class PostgresDatabase:
             async with conn.transaction():
                 for art in feed_articles:
                     seen += 1
+                    safe_guid = _safe_key(art["article_guid"])
+                    safe_norm = _safe_key(art["normalized_url"])
                     existing_id = await conn.fetchval(
                         """
                         SELECT id FROM articles
                         WHERE article_guid = $1 OR normalized_url = $2
                         LIMIT 1
                         """,
-                        art["article_guid"],
-                        art["normalized_url"],
+                        safe_guid,
+                        safe_norm,
                     )
                     if existing_id is not None:
                         article_id = int(existing_id)
@@ -529,14 +545,14 @@ class PostgresDatabase:
                             ON CONFLICT DO NOTHING
                             RETURNING id
                             """,
-                            art["article_guid"],
-                            art["normalized_url"],
-                            art["title"],
-                            art.get("title_key", ""),
-                            art["article_url"],
-                            art.get("description", ""),
-                            art.get("publisher_name", ""),
-                            art.get("publisher_url", ""),
+                            safe_guid,
+                            safe_norm,
+                            _strip_nul(art["title"]),
+                            _strip_nul(art.get("title_key", "")),
+                            _strip_nul(art["article_url"]),
+                            _strip_nul(art.get("description", "")),
+                            _strip_nul(art.get("publisher_name", "")),
+                            _strip_nul(art.get("publisher_url", "")),
                             _parse_ts(art.get("published_at")),
                         )
                         if row is not None:
@@ -546,8 +562,8 @@ class PostgresDatabase:
                             article_id = int(
                                 await conn.fetchval(
                                     "SELECT id FROM articles WHERE article_guid = $1 OR normalized_url = $2 LIMIT 1",
-                                    art["article_guid"],
-                                    art["normalized_url"],
+                                    safe_guid,
+                                    safe_norm,
                                 )
                             )
                     await conn.execute(
