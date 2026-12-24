@@ -1,8 +1,14 @@
 <div align="center">
 
-# 📰 Personalized Telegram News Bot
+# 📰 Valtry News Bot
 
 **A lightweight, fully async multi-user Telegram news bot that collects Google News RSS centrally and delivers personalized, deduplicated digests on your schedule.**
+
+<a href="https://t.me/valtrynewsbot">
+  <img src="https://img.shields.io/badge/Try%20Live%20on%20Telegram-%40valtrynewsbot-26A5E4?style=for-the-badge&logo=telegram&logoColor=white" alt="Try @valtrynewsbot on Telegram" />
+</a>
+
+<br />
 
 [![Python](https://img.shields.io/badge/Python-3.11%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/)
 [![python-telegram-bot](https://img.shields.io/badge/python--telegram--bot-v21%2B-26A5E4?logo=telegram&logoColor=white)](https://python-telegram-bot.org/)
@@ -14,22 +20,41 @@
 [![Last Commit](https://img.shields.io/github/last-commit/Sabithulla-16/News-Bot?color=blue)](https://github.com/Sabithulla-16/News-Bot/commits/main)
 [![Repo Size](https://img.shields.io/github/repo-size/Sabithulla-16/News-Bot?color=informational)](https://github.com/Sabithulla-16/News-Bot)
 
+<p>
+  <a href="https://t.me/valtrynewsbot">Live Bot</a> •
+  <a href="#-whats-new-schema-v2">Release Highlights</a> •
+  <a href="#-features">Features</a> •
+  <a href="#-architecture">Architecture</a> •
+  <a href="#-bot-commands">Commands</a> •
+  <a href="#-quick-start-local">Quick Start</a> •
+  <a href="#%EF%B8%8F-deployment">Deploy</a>
+</p>
+
 </div>
 
 ---
 
-## ✨ Highlights
+## 🎉 What's New (Schema v2)
+
+Highlights from the latest release line powering [@valtrynewsbot](https://t.me/valtrynewsbot):
+
+- **Supabase Postgres (`asyncpg`) Backend** — Pooled, async PostgreSQL storage with single-transaction batch writes, idempotent `schema.sql` v2 migrations, and automatic fallback to PostgREST or local SQLite.
+- **Claim-Before-Send Reliability** — Atomic `pending` claim in `delivery_history` before sending each digest item; promoted to `sent` on success, deleted on definite failure, and preserved on ambiguous network/timeout errors to prevent duplicate messages.
+- **Smart Deduplication & Diversity** — Normalized `title_key` matching, trailing publisher suffix stripping, round-robin mixing across categories/keywords, and a max of 2 articles per publisher per digest.
+- **Custom Keyword Feeds** — Track up to 5 sanitized keyword topics per user (`🔎 <keyword>`), protected by a global cap (`MAX_KEYWORD_FEEDS = 50`).
+- **Quiet Hours & Paginated `/latest`** — Midnight-wrap quiet hours (e.g. `22:00 – 07:00`) for interval schedules plus stateless 10-item paging in `/latest` (up to 5 pages / 50 articles, 1 tap/sec throttle).
+- **Admin Observability** — Admin-only `/stats` dashboard and debounced Telegram alerts for repeated feed failures, DB errors, and scheduler `EVENT_JOB_ERROR` events.
+
+---
+
+## ✨ Features
 
 - **Centralized RSS Collection** — Fetches each unique `(topic, country)` Google News RSS feed once every 30 minutes across all subscribers instead of per user.
-- **Pluggable Storage Backends** — Uses **Supabase PostgreSQL** (`asyncpg`) as the primary database with automatic fallback to **Supabase PostgREST** or **local SQLite** (`aiosqlite`).
-- **Claim-Before-Send Deduplication** — Atomically inserts a `pending` claim in `delivery_history` before sending, promotes to `sent` on success, deletes on definite failure, and preserves claims on ambiguous network/timeout errors.
-- **Same-Story Dedupe & Publisher Diversity** — Uses normalized `title_key` matching, trailing publisher suffix stripping, round-robin selection across categories/keywords, and a cap of 2 articles per publisher per digest.
-- **Custom Keyword Feeds** — Users can track up to 5 sanitized custom keyword topics (displayed as `🔎 <keyword>`), protected by a global cap (`MAX_KEYWORD_FEEDS = 50`).
-- **Quiet Hours & Flexible Schedules** — Supports interval digests (30m / 1h / 3h) and daily digests (`08:00` / `18:00` in the user's timezone), with quiet hours that support midnight wrap (e.g., `22:00 – 07:00`).
-- **Paginated `/latest` Feed** — Displays 10 compact items per page with stateless `Next 10 ➡️` navigation (up to 5 pages / 50 articles) and a 1 tap/sec throttle.
-- **Efficient Collector & Error Resilience** — Single-transaction batch writes, `feed_state` tracking with ETag / `Last-Modified` (`304 Not Modified`), 1 retry on transient `HTTPError`, abort after 3 consecutive `429`/`503` responses, shared `feed_fetch_lock`, and capped background first-fetch on preference updates.
-- **Admin Monitoring & Alerts** — Admin-only `/stats` command plus debounced Telegram alerts for feed failures (≥ 3 consecutive cycles), DB errors, and scheduler `EVENT_JOB_ERROR` events.
-- **Automatic 7-Day Retention** — Daily maintenance job at `03:00` purges old articles, tags, delivery history, and unused `feed_state` rows to stay well within free-tier database limits.
+- **Conditional HTTP Caching** — Tracks `etag` and `last_modified` per feed in `feed_state` (`304 Not Modified`), retries transient `HTTPError` once, and aborts after 3 consecutive `429`/`503` responses.
+- **Flexible Delivery Schedules** — Interval digests (`30m`, `1h`, `3h`) or daily digests (`08:00`, `18:00`) in each user's local timezone.
+- **Hardened Collector & Batch Saves** — Shared `feed_fetch_lock`, capped background first-fetch when users update preferences, and safe indexing free of btree key-overflow issues.
+- **Automatic 7-Day Retention** — Daily cleanup job at `03:00` purges old articles, tags, delivery history, and stale `feed_state` rows to stay well within free-tier DB limits.
+- **Render-Ready Health Endpoint** — Minimal stdlib `asyncio.start_server` listener responds `200 OK` on `/`, `/health`, and `/healthz` whenever `PORT` is set.
 
 ---
 
@@ -49,6 +74,48 @@ flowchart LR
     M --> DB
     B -.->|"If PORT is set"| H["GET /health (200 OK)"]
 ```
+
+### Storage Backends
+
+The bot automatically selects the best available backend at startup:
+
+| Priority | Backend | Trigger | Best For |
+| :---: | --- | --- | --- |
+| 1 | **Supabase / PostgreSQL (`asyncpg`)** | `DATABASE_URL` is set | Production (Render, VPS, Docker) |
+| 2 | **Supabase PostgREST** | `SUPABASE_URL` + `SUPABASE_SERVICE_ROLE_KEY` | Environments without direct PG pooler access |
+| 3 | **Local SQLite (`aiosqlite`)** | Neither set | Local development & quick testing |
+
+---
+
+## 🤖 Bot Commands
+
+Start chatting with **[@valtrynewsbot](https://t.me/valtrynewsbot)** and send `/start` to configure your feed.
+
+| Command | Description |
+| --- | --- |
+| `/start` | Onboard and initialize your profile & preferences |
+| `/preferences` | View and update your full preferences menu |
+| `/categories` | Choose your news categories |
+| `/countries` | Select countries or `Worldwide` (expands to US, UK, India, Australia) |
+| `/keywords` | Add or remove up to 5 custom keyword topics |
+| `/timezone` | Set your local timezone (default: `Asia/Kolkata`) |
+| `/quiet` | Configure quiet hours for interval deliveries (supports midnight wrap) |
+| `/latest` | Browse the latest matching news (10 per page, up to 50 items) |
+| `/pause` | Temporarily pause scheduled digests |
+| `/resume` | Resume scheduled digests |
+| `/help` | Show available commands and usage info |
+| `/unsubscribe` | Deactivate your subscription |
+| `/stats` | *(Admin only)* View bot health, subscriber counts, and collector/distributor metrics |
+
+<details>
+<summary><b>📚 Supported Categories (15), Countries (11) & Frequencies (5)</b></summary>
+<br />
+
+- **Categories:** `Technology` · `Artificial Intelligence` · `Business` · `Finance` · `Startups` · `Politics` · `World News` · `Sports` · `Science` · `Health` · `Entertainment` · `Cryptocurrency` · `Education` · `Environment` · `Space`
+- **Countries:** `Worldwide` *(expands to US, UK, India, Australia)* · `India` · `United States` · `United Kingdom` · `Germany` · `France` · `Japan` · `China` · `Singapore` · `Australia` · `Canada`
+- **Delivery Frequencies:** `Every 30 min` · `Every 1 hour` · `Every 3 hours` · `Morning digest (08:00)` *(default)* · `Evening digest (18:00)`
+
+</details>
 
 ---
 
@@ -80,35 +147,6 @@ News-Bot/
 ├── .env.example           # Environment variable template
 └── requirements.txt       # Python dependencies
 ```
-
----
-
-## 🤖 Bot Commands
-
-| Command | Description |
-| --- | --- |
-| `/start` | Onboard and initialize your profile & preferences |
-| `/preferences` | View and update your full preferences menu |
-| `/categories` | Choose your news categories |
-| `/countries` | Select countries or `Worldwide` (expands to US, UK, India, Australia) |
-| `/keywords` | Add or remove up to 5 custom keyword topics |
-| `/timezone` | Set your local timezone (default: `Asia/Kolkata`) |
-| `/quiet` | Configure quiet hours for interval deliveries (supports midnight wrap) |
-| `/latest` | Browse the latest matching news (10 per page, up to 50 items) |
-| `/pause` | Temporarily pause scheduled digests |
-| `/resume` | Resume scheduled digests |
-| `/help` | Show available commands and usage info |
-| `/unsubscribe` | Deactivate your subscription |
-| `/stats` | *(Admin only)* View bot health, subscriber counts, and collector/distributor metrics |
-
-### Supported Categories (15)
-`Technology` · `Artificial Intelligence` · `Business` · `Finance` · `Startups` · `Politics` · `World News` · `Sports` · `Science` · `Health` · `Entertainment` · `Cryptocurrency` · `Education` · `Environment` · `Space`
-
-### Supported Countries (11)
-`Worldwide` *(US, UK, India, Australia)* · `India` · `United States` · `United Kingdom` · `Germany` · `France` · `Japan` · `China` · `Singapore` · `Australia` · `Canada`
-
-### Delivery Frequencies
-`Every 30 min` · `Every 1 hour` · `Every 3 hours` · `Morning digest (08:00)` *(default)* · `Evening digest (18:00)`
 
 ---
 
@@ -167,7 +205,7 @@ News-Bot/
 ## 🗄️ Supabase Setup
 
 1. Create a project at [supabase.com](https://supabase.com).
-2. Open **SQL Editor** and run [supabase/schema.sql](supabase/schema.sql). It is idempotent and safe for both fresh installs and upgrades from v1.
+2. Open **SQL Editor** and run [supabase/schema.sql](supabase/schema.sql) (idempotent; safe for fresh installs and upgrades from v1).
 3. Copy your **Pooler connection string** from **Project Settings → Database → Connection string → Transaction pooler (`6543`) or Session pooler (`5432`)**.
    > **Why not the direct host?** Newer Supabase projects use IPv6-only direct database hosts (`db.<ref>.supabase.com`), which can fail to connect from IPv4 hosts like Render. Always use the pooler URL (`aws-0-<region>.pooler.supabase.com`).
 4. **Security (RLS):** All 8 tables have Row Level Security enabled with privileges revoked from `anon` and `authenticated`. The bot connects server-side using a privileged credential (`DATABASE_URL` or `SUPABASE_SERVICE_ROLE_KEY`), so user data is inaccessible via public client keys.
@@ -215,12 +253,22 @@ $env:TEST_DATABASE_URL="postgresql://..."
 pytest -v
 ```
 
----
-
-## 🔄 One-Off SQLite → Supabase Migration
+<details>
+<summary><b>🔄 One-Off SQLite → Supabase Migration</b></summary>
+<br />
 
 If migrating existing subscribers from a local SQLite database:
 ```bash
 DATABASE_URL="postgresql://..." python scripts/migrate_sqlite_to_supabase.py data/newsbot.db
 ```
 Copies `users` and `user_preferences` idempotently (articles expire after 7 days automatically).
+
+</details>
+
+---
+
+<div align="center">
+
+Built with Python & `python-telegram-bot` • Try it now: **[@valtrynewsbot](https://t.me/valtrynewsbot)**
+
+</div>
